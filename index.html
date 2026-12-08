@@ -11,8 +11,27 @@
   #kort { position: fixed; inset: 0; height: 100dvh; }
   #titel { position: fixed; top: 0; left: 0; right: 0; z-index: 2; margin: 0; padding: 8px 12px;
            font-size: 1.1rem; background: rgba(255,255,255,.92); box-shadow: 0 1px 4px rgba(0,0,0,.2); }
-  #besked { position: fixed; top: 48px; left: 12px; right: 12px; z-index: 2; display: none;
+  #besked { position: fixed; top: 48px; left: 12px; right: 12px; z-index: 3; display: none;
             padding: 8px 12px; background: #fff3cd; border-radius: 6px; }
+  #signatur { position: fixed; top: 58px; left: 12px; z-index: 2; padding: 8px 10px;
+              background: rgba(255,255,255,.94); border-radius: 8px;
+              box-shadow: 0 1px 5px rgba(0,0,0,.25); font-size: .85rem; }
+  #signatur strong { display: block; margin-bottom: 4px; }
+  .signaturpunkt { display: flex; align-items: center; gap: 7px; min-height: 28px; }
+  .farveprøve { display: inline-block; width: 18px; height: 6px; border-radius: 3px; }
+  .farveprøve.grøn { background: #238b45; }
+  .farveprøve.gul { background: #f0c419; }
+  .farveprøve.rød { background: #d73027; }
+  .farveprøve.turkis { width: 16px; height: 16px; background: #5eb3a6; opacity: .8; }
+
+  #naturfilter { position: fixed; top: 230px; left: 12px; z-index: 2;
+                 width: min(250px, 42vw); padding: 8px 10px;
+                 background: rgba(255,255,255,.94); border-radius: 8px;
+                 box-shadow: 0 1px 5px rgba(0,0,0,.25); }
+  #naturfilter label { display: block; margin-bottom: 4px; font-size: .85rem; font-weight: 600; }
+  #naturtype { box-sizing: border-box; width: 100%; min-height: 44px; padding: 6px;
+               border: 1px solid #888; border-radius: 5px; background: white; font: inherit; }
+
   #liste { position: fixed; top: 58px; right: 12px; z-index: 2; width: min(220px, 40vw);
            max-height: 40dvh; overflow: auto; background: rgba(255,255,255,.94);
            border-radius: 8px; box-shadow: 0 1px 5px rgba(0,0,0,.25); }
@@ -22,7 +41,9 @@
                   padding: 8px 10px; cursor: pointer; font: inherit; }
   #liste button:last-child { border-bottom: 0; }
   .maplibregl-popup-content { max-width: min(300px, 85vw); max-height: 50dvh; overflow: auto; }
+
   @media (max-width: 480px) {
+    #naturfilter { top: 230px; left: 12px; right: 12px; width: auto; }
     #liste { top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 28dvh; }
   }
 </style>
@@ -30,11 +51,29 @@
 <body>
 <h1 id="titel">Tryggevælde Ås vandkvalitet</h1>
 <div id="besked" role="status"></div>
+
+<div id="signatur" aria-label="Kortets farver">
+  <strong>Farver på kortet</strong>
+  <div class="signaturpunkt"><span class="farveprøve grøn"></span>Høj eller god tilstand</div>
+  <div class="signaturpunkt"><span class="farveprøve gul"></span>Moderat tilstand</div>
+  <div class="signaturpunkt"><span class="farveprøve rød"></span>Ringe eller dårlig tilstand</div>
+  <div class="signaturpunkt"><span class="farveprøve turkis"></span>§ 3-beskyttet natur</div>
+</div>
+
+<div id="naturfilter">
+  <label for="naturtype">Filtrér § 3-natur efter naturtype</label>
+  <select id="naturtype" aria-label="Vælg naturtype">
+    <option value="">Indlæser naturtyper …</option>
+  </select>
+</div>
+
 <div id="liste" aria-label="Liste over vandløb">
   <h2>Vandløb</h2>
   <div id="vandloebsliste"></div>
 </div>
+
 <div id="kort"></div>
+
 <script>
 const kort = new maplibregl.Map({
   container: 'kort',
@@ -44,7 +83,7 @@ const kort = new maplibregl.Map({
 });
 kort.addControl(new maplibregl.AttributionControl({
   compact: false,
-  customAttribution: ['Miljøministeriet, MiljøGIS']
+  customAttribution: ['Miljøministeriet, MiljøGIS', 'Danmarks Miljøportal']
 }));
 kort.addControl(new maplibregl.NavigationControl(), 'bottom-right');
 
@@ -75,10 +114,83 @@ const vandloebsUrl =
   'propertyName=ov_navn,til_oko_sm,mal_oko_sm,link,wkb_geometry&' +
   'bbox=11.45,54.95,12.45,55.45,CRS:84';
 
+const naturUrl =
+  'https://arealeditering-dist-geo.miljoeportal.dk/geoserver/ows?' +
+  'service=WFS&version=2.0.0&request=GetFeature&' +
+  'typeNames=dai:bes_naturtyper&outputFormat=application/json&' +
+  'srsName=EPSG:4326&propertyName=Natyp_navn,Shape&' +
+  'bbox=11.45,54.95,12.45,55.45,CRS:84';
+
+const kendteNaturtyper = new Set();
+
+function opdaterNaturtyper() {
+  if (!kort.getSource('natur')) return;
+
+  const features = kort.querySourceFeatures('natur');
+  let nyeTyperFundet = false;
+
+  for (const feature of features) {
+    const navn = feature.properties && feature.properties.Natyp_navn;
+    if (typeof navn === 'string' && navn.trim() && !kendteNaturtyper.has(navn)) {
+      kendteNaturtyper.add(navn);
+      nyeTyperFundet = true;
+    }
+  }
+
+  if (!nyeTyperFundet) return;
+
+  const valgliste = document.getElementById('naturtype');
+  const valgtNu = valgliste.value;
+  const sorteredeTyper = [...kendteNaturtyper].sort((a, b) => a.localeCompare(b, 'da'));
+
+  valgliste.replaceChildren();
+
+  const alle = document.createElement('option');
+  alle.value = '';
+  alle.textContent = 'Alle naturtyper';
+  valgliste.appendChild(alle);
+
+  for (const navn of sorteredeTyper) {
+    const valg = document.createElement('option');
+    valg.value = navn;
+    valg.textContent = navn;
+    valgliste.appendChild(valg);
+  }
+
+  if (kendteNaturtyper.has(valgtNu)) {
+    valgliste.value = valgtNu;
+  }
+}
+
 kort.on('load', () => {
+  tilføjKilde('natur', 'Danmarks Miljøportal, § 3-natur', {
+    type: 'geojson',
+    data: naturUrl
+  });
+
   tilføjKilde('vandloeb', 'MiljøGIS, vandløb', {
     type: 'geojson',
     data: vandloebsUrl
+  });
+
+  kort.addLayer({
+    id: 'natur-flader',
+    type: 'fill',
+    source: 'natur',
+    paint: {
+      'fill-color': '#5eb3a6',
+      'fill-opacity': 0.4
+    }
+  });
+
+  kort.addLayer({
+    id: 'natur-kanter',
+    type: 'line',
+    source: 'natur',
+    paint: {
+      'line-color': '#2b7a78',
+      'line-width': 1.5
+    }
   });
 
   kort.addLayer({
@@ -92,16 +204,49 @@ kort.on('load', () => {
         12, 5
       ],
       'line-color': [
-        'match',
-        ['get', 'til_oko_sm'],
-        'Høj', '#2ca25f',
-        'God', '#66bd63',
-        'Moderat', '#fdae61',
-        'Dårlig', '#e34a33',
-        'Meget dårlig', '#b30000',
-        '#7fcdbb'
+        'let', 'tilstand',
+        ['downcase', ['to-string', ['coalesce', ['get', 'til_oko_sm'], '']]],
+        ['case',
+          ['any',
+            ['>=', ['index-of', 'dårlig', ['var', 'tilstand']], 0],
+            ['>=', ['index-of', 'ringe', ['var', 'tilstand']], 0],
+            ['>=', ['index-of', 'meget dårlig', ['var', 'tilstand']], 0]
+          ],
+          '#d73027',
+          ['>=', ['index-of', 'moderat', ['var', 'tilstand']], 0],
+          '#f0c419',
+          ['any',
+            ['>=', ['index-of', 'høj', ['var', 'tilstand']], 0],
+            ['>=', ['index-of', 'god', ['var', 'tilstand']], 0]
+          ],
+          '#238b45',
+          '#7f7f7f'
+        ]
       ]
     }
+  });
+
+  document.getElementById('naturtype').addEventListener('change', hændelse => {
+    const valgt = hændelse.target.value;
+    const filter = valgt ? ['==', ['get', 'Natyp_navn'], valgt] : null;
+    kort.setFilter('natur-flader', filter);
+    kort.setFilter('natur-kanter', filter);
+  });
+
+  kort.on('click', 'natur-flader', hændelse => {
+    const egenskab = hændelse.features[0].properties;
+    const naturtype = egenskab.Natyp_navn || 'Ikke oplyst';
+    new maplibregl.Popup()
+      .setHTML('<strong>§ 3-beskyttet natur</strong><br><strong>Naturtype:</strong> ' + naturtype)
+      .setLngLat(hændelse.lngLat)
+      .addTo(kort);
+  });
+
+  kort.on('mouseenter', 'natur-flader', () => {
+    kort.getCanvas().style.cursor = 'pointer';
+  });
+  kort.on('mouseleave', 'natur-flader', () => {
+    kort.getCanvas().style.cursor = '';
   });
 
   kort.on('click', 'vandloeb-linjer', hændelse => {
@@ -127,6 +272,15 @@ kort.on('load', () => {
   kort.on('mouseleave', 'vandloeb-linjer', () => {
     kort.getCanvas().style.cursor = '';
   });
+
+  kort.on('sourcedata', hændelse => {
+    if (hændelse.sourceId === 'natur' && hændelse.isSourceLoaded) {
+      requestAnimationFrame(opdaterNaturtyper);
+    }
+  });
+
+  kort.on('moveend', opdaterNaturtyper);
+  kort.on('idle', opdaterNaturtyper);
 
   kort.getSource('vandloeb').on('data', hændelse => {
     if (hændelse.type === 'source' && hændelse.dataType === 'content') {
