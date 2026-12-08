@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tryggevælde Ås vandkvalitet</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+  #kort { position: fixed; inset: 0; height: 100dvh; }
+  #titel { position: fixed; top: 0; left: 0; right: 0; z-index: 2; margin: 0; padding: 8px 12px;
+           font-size: 1.1rem; background: rgba(255,255,255,.92); box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+  #besked { position: fixed; top: 48px; left: 12px; right: 12px; z-index: 2; display: none;
+            padding: 8px 12px; background: #fff3cd; border-radius: 6px; }
+  #liste { position: fixed; top: 58px; right: 12px; z-index: 2; width: min(220px, 40vw);
+           max-height: 40dvh; overflow: auto; background: rgba(255,255,255,.94);
+           border-radius: 8px; box-shadow: 0 1px 5px rgba(0,0,0,.25); }
+  #liste h2 { margin: 0; padding: 8px 10px 4px; font-size: 0.95rem; }
+  #liste button { display: block; width: 100%; min-height: 44px; border: 0;
+                  border-bottom: 1px solid #ddd; background: transparent; text-align: left;
+                  padding: 8px 10px; cursor: pointer; font: inherit; }
+  #liste button:last-child { border-bottom: 0; }
+  .maplibregl-popup-content { max-width: min(300px, 85vw); max-height: 50dvh; overflow: auto; }
+  @media (max-width: 480px) {
+    #liste { top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: 28dvh; }
+  }
+</style>
+</head>
+<body>
+<h1 id="titel">Tryggevælde Ås vandkvalitet</h1>
+<div id="besked" role="status"></div>
+<div id="liste" aria-label="Liste over vandløb">
+  <h2>Vandløb</h2>
+  <div id="vandloebsliste"></div>
+</div>
+<div id="kort"></div>
+<script>
+const kort = new maplibregl.Map({
+  container: 'kort',
+  style: 'https://tiles.openfreemap.org/styles/positron',
+  bounds: [[11.45, 54.95], [12.45, 55.45]],
+  attributionControl: false
+});
+kort.addControl(new maplibregl.AttributionControl({
+  compact: false,
+  customAttribution: ['Miljøministeriet, MiljøGIS']
+}));
+kort.addControl(new maplibregl.NavigationControl(), 'bottom-right');
+
+function visBesked(tekst) {
+  const el = document.getElementById('besked');
+  el.textContent = tekst;
+  el.style.display = 'block';
+}
+
+const kildenavne = {};
+function tilføjKilde(id, navn, kilde) {
+  kildenavne[id] = navn;
+  kort.addSource(id, kilde);
+}
+
+kort.on('error', hændelse => {
+  console.error(hændelse.error);
+  const navn = kildenavne[hændelse.sourceId];
+  visBesked(navn ? 'Kunne ikke hente data fra ' + navn + '. Prøv at genindlæse siden.'
+                 : 'Der skete en fejl på kortet. Prøv at genindlæse siden.');
+});
+
+const vandloebsUrl =
+  'https://wfs2-miljoegis.mim.dk/vp3_2endelig2025/ows?' +
+  'service=WFS&version=2.0.0&request=GetFeature&' +
+  'typeNames=vp3_2endelig2025:vp3_2e2025_vandloeb_samlet&' +
+  'outputFormat=application/json&srsName=EPSG:4326&' +
+  'propertyName=ov_navn,til_oko_sm,mal_oko_sm,link,wkb_geometry&' +
+  'bbox=11.45,54.95,12.45,55.45,CRS:84';
+
+kort.on('load', () => {
+  tilføjKilde('vandloeb', 'MiljøGIS, vandløb', {
+    type: 'geojson',
+    data: vandloebsUrl
+  });
+
+  kort.addLayer({
+    id: 'vandloeb-linjer',
+    type: 'line',
+    source: 'vandloeb',
+    paint: {
+      'line-width': [
+        'interpolate', ['linear'], ['zoom'],
+        7, 2,
+        12, 5
+      ],
+      'line-color': [
+        'match',
+        ['get', 'til_oko_sm'],
+        'Høj', '#2ca25f',
+        'God', '#66bd63',
+        'Moderat', '#fdae61',
+        'Dårlig', '#e34a33',
+        'Meget dårlig', '#b30000',
+        '#7fcdbb'
+      ]
+    }
+  });
+
+  kort.on('click', 'vandloeb-linjer', hændelse => {
+    const egenskab = hændelse.features[0].properties;
+    const navn = egenskab.ov_navn || 'Vandløb';
+    const tilstand = egenskab.til_oko_sm || 'Ikke oplyst';
+    const mål = egenskab.mal_oko_sm || 'Ikke oplyst';
+
+    let indhold = '<strong>' + navn + '</strong><br>' +
+                  '<strong>Økologisk tilstand:</strong> ' + tilstand + '<br>' +
+                  '<strong>Vandområdeplanens mål:</strong> ' + mål;
+    if (egenskab.link) {
+      indhold += '<br><a href="' + egenskab.link +
+                 '" target="_blank" rel="noopener">Læs mere om vandløbet</a>';
+    }
+
+    new maplibregl.Popup().setHTML(indhold).setLngLat(hændelse.lngLat).addTo(kort);
+  });
+
+  kort.on('mouseenter', 'vandloeb-linjer', () => {
+    kort.getCanvas().style.cursor = 'pointer';
+  });
+  kort.on('mouseleave', 'vandloeb-linjer', () => {
+    kort.getCanvas().style.cursor = '';
+  });
+
+  kort.getSource('vandloeb').on('data', hændelse => {
+    if (hændelse.type === 'source' && hændelse.dataType === 'content') {
+      const featureSamling = kort.querySourceFeatures('vandloeb');
+      if (featureSamling.length === 0) return;
+
+      const unikke = new Map();
+      for (const feature of featureSamling) {
+        const navn = feature.properties.ov_navn;
+        if (navn && !unikke.has(navn)) {
+          unikke.set(navn, feature);
+        }
+      }
+
+      const liste = document.getElementById('vandloebsliste');
+      liste.replaceChildren();
+      for (const [navn, feature] of unikke) {
+        const knap = document.createElement('button');
+        knap.type = 'button';
+        knap.textContent = navn;
+        knap.addEventListener('click', () => {
+          const grænser = new maplibregl.LngLatBounds();
+          const gennemse = geometri => {
+            if (geometri.type === 'Point') {
+              grænser.extend(geometri.coordinates);
+            } else if (geometri.type === 'LineString') {
+              geometri.coordinates.forEach(punkt => grænser.extend(punkt));
+            } else if (geometri.type === 'Polygon') {
+              geometri.coordinates.forEach(ring => ring.forEach(punkt => grænser.extend(punkt)));
+            } else if (geometri.type === 'MultiLineString') {
+              geometri.coordinates.forEach(linje => linje.forEach(punkt => grænser.extend(punkt)));
+            } else if (geometri.type === 'MultiPolygon') {
+              geometri.coordinates.forEach(polygon => polygon.forEach(ring =>
+                ring.forEach(punkt => grænser.extend(punkt))));
+            }
+          };
+          gennemse(feature.geometry);
+          kort.fitBounds(grænser, { padding: 60, maxZoom: 13 });
+        });
+        liste.appendChild(knap);
+      }
+    }
+  });
+});
+</script>
+</body>
+</html>
